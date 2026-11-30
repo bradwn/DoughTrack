@@ -42,6 +42,10 @@ Namespace Models
     ''' </summary>
     Public Class CompletedSale
         Public Property SaleId As Integer
+        Public Property Subtotal As Decimal
+        Public Property TaxRate As Decimal
+        Public Property TaxAmount As Decimal
+        ''' <summary>Subtotal + tax: what the customer pays.</summary>
         Public Property TotalAmount As Decimal
         Public Property CogsAmount As Decimal
     End Class

@@ -10,12 +10,36 @@ Namespace Data
 
         ''' <summary>
         ''' Finds a user by username. Returns Nothing if not found.
+        ''' Login must keep working while the database is being migrated, so if the
+        ''' 4NF tables are not there yet this falls back to the older users layout.
         ''' </summary>
         Public Function GetByUsername(username As String) As User
-            Const sql As String =
-                "SELECT user_id, username, password_hash, full_name, role " &
-                "FROM users WHERE username = @username"
+            Try
+                Return GetByUsernameCurrent(username)
+            Catch ex As MySqlException When DatabaseHelper.IsSchemaError(ex)
+                Return GetByUsernameLegacy(username)
+            End Try
+        End Function
 
+        Private Function GetByUsernameCurrent(username As String) As User
+            Const sql As String =
+                "SELECT u.user_id, u.username, u.password_hash, u.full_name, r.role_name AS role " &
+                "FROM users u INNER JOIN roles r ON r.role_id = u.role_id " &
+                "WHERE u.username = @username"
+            Return ReadUser(sql, username)
+        End Function
+
+        ''' <summary>Pre-migration layout: role is a column on users, or missing (treated as Admin, like migration 003).</summary>
+        Private Function GetByUsernameLegacy(username As String) As User
+            Dim hasRole As Boolean = DatabaseHelper.ColumnExists("users", "role")
+            Dim sql As String =
+                "SELECT user_id, username, password_hash, full_name, " &
+                If(hasRole, "role", "'Admin'") & " AS role " &
+                "FROM users WHERE username = @username"
+            Return ReadUser(sql, username)
+        End Function
+
+        Private Function ReadUser(sql As String, username As String) As User
             Using conn As MySqlConnection = DatabaseHelper.CreateConnection()
                 conn.Open()
                 Using cmd As New MySqlCommand(sql, conn)
@@ -41,21 +65,26 @@ Namespace Data
         ''' Adds a new user. The password must already be hashed.
         ''' </summary>
         Public Sub CreateUser(username As String, passwordHash As String, fullName As String, Optional role As String = "Admin")
+            If role <> "Admin" AndAlso role <> "Cashier" Then Throw New ArgumentException("Role must be Admin or Cashier.")
             Const sql As String =
-                "INSERT INTO users (username, password_hash, full_name, role) " &
-                "VALUES (@username, @passwordHash, @fullName, @role)"
+                "INSERT INTO users (username, password_hash, full_name, role_id) " &
+                "VALUES (@username, @passwordHash, @fullName, @roleId)"
 
-            Using conn As MySqlConnection = DatabaseHelper.CreateConnection()
-                conn.Open()
-                Using cmd As New MySqlCommand(sql, conn)
-                    cmd.Parameters.AddWithValue("@username", username)
-                    cmd.Parameters.AddWithValue("@passwordHash", passwordHash)
-                    cmd.Parameters.AddWithValue("@fullName", fullName)
-                    If role <> "Admin" AndAlso role <> "Cashier" Then Throw New ArgumentException("Role must be Admin or Cashier.")
-                    cmd.Parameters.AddWithValue("@role", role)
-                    cmd.ExecuteNonQuery()
-                End Using
-            End Using
+            Try
+                DatabaseHelper.ExecuteInTransaction(
+                    Sub(conn, tx)
+                        Dim roleId As Integer = LookupRepository.RoleId(conn, tx, role)
+                        Using cmd As New MySqlCommand(sql, conn, tx)
+                            cmd.Parameters.AddWithValue("@username", username)
+                            cmd.Parameters.AddWithValue("@passwordHash", passwordHash)
+                            cmd.Parameters.AddWithValue("@fullName", fullName)
+                            cmd.Parameters.AddWithValue("@roleId", roleId)
+                            cmd.ExecuteNonQuery()
+                        End Using
+                    End Sub)
+            Catch ex As MySqlException When DatabaseHelper.IsSchemaError(ex)
+                Throw New InvalidOperationException(DatabaseHelper.SchemaMigrationMessage, ex)
+            End Try
         End Sub
 
         ''' <summary>
@@ -78,19 +107,23 @@ Namespace Data
         ''' </summary>
         Public Function CreateFirstAdmin(username As String, passwordHash As String, fullName As String) As Boolean
             Const sql As String =
-                "INSERT INTO users (username, password_hash, full_name, role) " &
-                "SELECT @username, @passwordHash, @fullName, 'Admin' FROM DUAL " &
-                "WHERE NOT EXISTS (SELECT 1 FROM users)"
+                "INSERT INTO users (username, password_hash, full_name, role_id) " &
+                "SELECT @username, @passwordHash, @fullName, r.role_id FROM roles r " &
+                "WHERE r.role_name = 'Admin' AND NOT EXISTS (SELECT 1 FROM users)"
 
-            Using conn As MySqlConnection = DatabaseHelper.CreateConnection()
-                conn.Open()
-                Using cmd As New MySqlCommand(sql, conn)
-                    cmd.Parameters.AddWithValue("@username", username)
-                    cmd.Parameters.AddWithValue("@passwordHash", passwordHash)
-                    cmd.Parameters.AddWithValue("@fullName", fullName)
-                    Return cmd.ExecuteNonQuery() = 1
+            Try
+                Using conn As MySqlConnection = DatabaseHelper.CreateConnection()
+                    conn.Open()
+                    Using cmd As New MySqlCommand(sql, conn)
+                        cmd.Parameters.AddWithValue("@username", username)
+                        cmd.Parameters.AddWithValue("@passwordHash", passwordHash)
+                        cmd.Parameters.AddWithValue("@fullName", fullName)
+                        Return cmd.ExecuteNonQuery() = 1
+                    End Using
                 End Using
-            End Using
+            Catch ex As MySqlException When DatabaseHelper.IsSchemaError(ex)
+                Throw New InvalidOperationException(DatabaseHelper.SchemaMigrationMessage, ex)
+            End Try
         End Function
 
         ''' <summary>

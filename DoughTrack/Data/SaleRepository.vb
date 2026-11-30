@@ -11,13 +11,15 @@ Namespace Data
     Public Module SaleRepository
 
         Private ReadOnly SnapshotRequiredMessage As String =
-            "Sales cannot be saved yet. In MySQL Workbench, select doughtrack_db and run " &
-            "Database/Migrations/002_sale_cogs_snapshot.sql as an administrator. " &
-            "That script only adds columns. It does not delete data."
+            "Sales cannot be saved yet. In MySQL Workbench, select the DoughTrack database and run " &
+            "Database/Migrations/005_normalize_4nf.sql as an administrator. " &
+            "It keeps your existing data and backs up every column it removes."
 
         Public Function GetActiveCategories() As List(Of String)
             Const sql As String =
-                "SELECT DISTINCT category FROM menu_items WHERE status = 'Active' ORDER BY category"
+                "SELECT DISTINCT mc.category_name FROM menu_items mi " &
+                "INNER JOIN menu_categories mc ON mc.menu_category_id = mi.menu_category_id " &
+                "WHERE mi.status = 1 ORDER BY mc.category_name"
             Dim categories As New List(Of String)
             Using conn As MySqlConnection = CreateConnection()
                 conn.Open()
@@ -36,16 +38,19 @@ Namespace Data
         Public Function GetOffers(nameSearch As String, category As String) As List(Of MenuOffer)
             Dim pattern As String = "%" & EscapeLike(If(nameSearch, "").Trim()) & "%"
             Const sql As String =
-                "SELECT mi.menu_item_id, mi.menu_item_name, mi.category, mi.selling_price, " &
+                "SELECT mi.menu_item_id, mi.menu_item_name, mc.category_name AS category, mi.selling_price, " &
                 "IFNULL(mi.image_path, '') AS image_path, " &
-                "mii.quantity_required, mii.unit AS recipe_unit, " &
-                "ii.inventory_item_id, ii.item_name, ii.quantity AS on_hand, ii.unit AS stock_unit " &
+                "mii.quantity_required, ru.unit_code AS recipe_unit, " &
+                "ii.inventory_item_id, ii.item_name, ii.quantity AS on_hand, su.unit_code AS stock_unit " &
                 "FROM menu_items mi " &
+                "INNER JOIN menu_categories mc ON mc.menu_category_id = mi.menu_category_id " &
                 "LEFT JOIN menu_item_ingredients mii ON mii.menu_item_id = mi.menu_item_id " &
+                "LEFT JOIN units ru ON ru.unit_id = mii.unit_id " &
                 "LEFT JOIN inventory_items ii ON ii.inventory_item_id = mii.inventory_item_id " &
-                "WHERE mi.status = 'Active' " &
+                "LEFT JOIN units su ON su.unit_id = ii.unit_id " &
+                "WHERE mi.status = 1 " &
                 "AND (mi.menu_item_name LIKE @search ESCAPE '\\' OR CAST(mi.menu_item_id AS CHAR) LIKE @search ESCAPE '\\') " &
-                "AND (@category = '' OR mi.category = @category) " &
+                "AND (@category = '' OR mc.category_name = @category) " &
                 "ORDER BY mi.menu_item_name, ii.item_name"
 
             Dim grouped As New Dictionary(Of Integer, OfferBuilder)
@@ -94,7 +99,7 @@ Namespace Data
                 ItemLabelSql("si", hasName) & " AS `Item`, " &
                 "si.quantity AS `Quantity`, " &
                 "si.unit_price AS `Unit price`, " &
-                "si.subtotal AS `Subtotal` " &
+                "si.quantity * si.unit_price AS `Subtotal` " &
                 "FROM sale_items si " &
                 "INNER JOIN sales s ON s.sale_id = si.sale_id " &
                 "WHERE s.sale_date_time >= @start AND s.sale_date_time < @end " &
@@ -111,10 +116,11 @@ Namespace Data
         ''' </summary>
         Public Function GetHistoryCategories() As List(Of String)
             Const sql As String =
-                "SELECT DISTINCT mi.category " &
+                "SELECT DISTINCT mc.category_name " &
                 "FROM sale_items si " &
                 "INNER JOIN menu_items mi ON mi.menu_item_id = si.menu_item_id " &
-                "ORDER BY mi.category"
+                "INNER JOIN menu_categories mc ON mc.menu_category_id = mi.menu_category_id " &
+                "ORDER BY mc.category_name"
             Dim categories As New List(Of String)
             Using conn As MySqlConnection = CreateConnection()
                 conn.Open()
@@ -139,7 +145,8 @@ Namespace Data
             Dim searchLabel As String = ItemLabelSql("sis", hasName)
             Dim trimmed As String = If(searchText, "").Trim()
             Dim sql As String =
-                "SELECT s.sale_id, s.sale_date_time, s.total_amount, s.user_id, " &
+                "SELECT s.sale_id, s.sale_date_time, COALESCE(SUM(si.quantity * si.unit_price), 0) + " &
+                "ROUND(COALESCE(SUM(si.quantity * si.unit_price), 0) * s.tax_rate / 100, 2) AS total_amount, s.user_id, " &
                 "COALESCE(GROUP_CONCAT(CONCAT(si.quantity, ' x ', " & label & ") " &
                 "ORDER BY si.sale_item_id SEPARATOR ', '), '') AS item_summary " &
                 "FROM sales s " &
@@ -149,14 +156,15 @@ Namespace Data
                 "AND (@category = '' OR EXISTS (" &
                 "SELECT 1 FROM sale_items sic " &
                 "INNER JOIN menu_items mi ON mi.menu_item_id = sic.menu_item_id " &
-                "WHERE sic.sale_id = s.sale_id AND mi.category = @category)) " &
+                "INNER JOIN menu_categories mc ON mc.menu_category_id = mi.menu_category_id " &
+                "WHERE sic.sale_id = s.sale_id AND mc.category_name = @category)) " &
                 "AND (@hasSearch = 0 OR CAST(s.sale_id AS CHAR) LIKE @search ESCAPE '\\' " &
                 "OR DATE_FORMAT(s.sale_date_time, '%Y-%m-%d') LIKE @search ESCAPE '\\' " &
                 "OR DATE_FORMAT(s.sale_date_time, '%b %e, %Y') LIKE @search ESCAPE '\\' " &
                 "OR DATE_FORMAT(s.sale_date_time, '%l:%i %p') LIKE @search ESCAPE '\\' " &
                 "OR EXISTS (SELECT 1 FROM sale_items sis WHERE sis.sale_id = s.sale_id " &
                 "AND " & searchLabel & " LIKE @search ESCAPE '\\')) " &
-                "GROUP BY s.sale_id, s.sale_date_time, s.total_amount, s.user_id " &
+                "GROUP BY s.sale_id, s.sale_date_time, s.tax_rate, s.user_id " &
                 "ORDER BY s.sale_date_time DESC, s.sale_id DESC"
 
             Dim sales As New List(Of Sale)
@@ -195,12 +203,15 @@ Namespace Data
         ''' </summary>
         Public Function GetSale(saleId As Integer) As Sale
             Const headerSql As String =
-                "SELECT sale_id, sale_date_time, total_amount, user_id FROM sales WHERE sale_id = @id"
+                "SELECT s.sale_id, s.sale_date_time, s.user_id, s.tax_rate, " &
+                "COALESCE((SELECT u.full_name FROM users u WHERE u.user_id = s.user_id), '') AS cashier_name, " &
+                "COALESCE((SELECT SUM(l.quantity * l.unit_price) FROM sale_items l WHERE l.sale_id = s.sale_id), 0) AS subtotal_amount " &
+                "FROM sales s WHERE s.sale_id = @id"
             Dim hasName As Boolean = ColumnExists("sale_items", "menu_item_name")
             Dim nameSql As String = If(hasName, "COALESCE(menu_item_name, '')", "''")
             Dim lineSql As String =
                 "SELECT sale_item_id, sale_id, menu_item_id, " & nameSql & " AS menu_item_name, " &
-                "quantity, unit_price, subtotal " &
+                "quantity, unit_price, quantity * unit_price AS subtotal " &
                 "FROM sale_items WHERE sale_id = @id ORDER BY sale_item_id"
 
             Using conn As MySqlConnection = CreateConnection()
@@ -210,11 +221,18 @@ Namespace Data
                     cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, saleId))
                     Using reader As MySqlDataReader = cmd.ExecuteReader()
                         If Not reader.Read() Then Return Nothing
+                        Dim subtotal As Decimal = reader.GetDecimal("subtotal_amount")
+                        Dim taxRate As Decimal = reader.GetDecimal("tax_rate")
+                        Dim tax As Decimal = TaxCalculator.TaxFor(subtotal, taxRate)
                         sale = New Sale With {
                             .SaleId = reader.GetInt32("sale_id"),
                             .SaleDateTime = reader.GetDateTime("sale_date_time"),
-                            .TotalAmount = reader.GetDecimal("total_amount"),
-                            .UserId = reader.GetInt32("user_id")
+                            .UserId = reader.GetInt32("user_id"),
+                            .CashierName = reader.GetString("cashier_name"),
+                            .Subtotal = subtotal,
+                            .TaxRate = taxRate,
+                            .TaxAmount = tax,
+                            .TotalAmount = subtotal + tax
                         }
                     End Using
                 End Using
@@ -322,11 +340,17 @@ Namespace Data
                             DeductStock(conn, transaction, stock(pair.Key), pair.Value)
                         Next
 
-                        completed.SaleId = InsertSale(conn, transaction, userId, total, cogs)
+                        Dim taxRate As Decimal = SettingsRepository.GetTaxRate(conn, transaction)
+                        Dim taxAmount As Decimal = TaxCalculator.TaxFor(total, taxRate)
+
+                        completed.SaleId = InsertSale(conn, transaction, userId, taxRate)
                         For Each preparedLine As PreparedLine In prepared
                             InsertSaleItem(conn, transaction, completed.SaleId, preparedLine)
                         Next
-                        completed.TotalAmount = total
+                        completed.Subtotal = total
+                        completed.TaxRate = taxRate
+                        completed.TaxAmount = taxAmount
+                        completed.TotalAmount = total + taxAmount
                         completed.CogsAmount = cogs
                     End Sub)
             Catch ex As Exception
@@ -336,7 +360,8 @@ Namespace Data
         End Function
 
         Private Sub RequireSnapshotColumns()
-            If Not ColumnExists("sales", "cogs_amount") OrElse
+            If Not IsSchemaCurrent() OrElse
+               Not TableExists("menu_categories") OrElse
                Not ColumnExists("sale_items", "menu_item_name") OrElse
                Not ColumnExists("sale_items", "cogs_amount") Then
                 Throw New InvalidOperationException(SnapshotRequiredMessage)
@@ -370,7 +395,7 @@ Namespace Data
 
         Private Function LockMenu(conn As MySqlConnection, transaction As MySqlTransaction, line As SaleDraftLine) As LockedMenu
             Const sql As String =
-                "SELECT menu_item_name, selling_price, status FROM menu_items " &
+                "SELECT menu_item_name, selling_price, IF(status = 1, 'Active', 'Inactive') AS status FROM menu_items " &
                 "WHERE menu_item_id = @id FOR UPDATE"
             Using cmd As New MySqlCommand(sql, conn, transaction)
                 cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, line.MenuItemId))
@@ -394,8 +419,10 @@ Namespace Data
 
         Private Function LockRecipe(conn As MySqlConnection, transaction As MySqlTransaction, menuItemId As Integer) As List(Of RecipePart)
             Const sql As String =
-                "SELECT inventory_item_id, quantity_required, unit FROM menu_item_ingredients " &
-                "WHERE menu_item_id = @id ORDER BY inventory_item_id FOR UPDATE"
+                "SELECT mii.inventory_item_id, mii.quantity_required, u.unit_code AS unit " &
+                "FROM menu_item_ingredients mii " &
+                "INNER JOIN units u ON u.unit_id = mii.unit_id " &
+                "WHERE mii.menu_item_id = @id ORDER BY mii.inventory_item_id FOR UPDATE OF mii"
             Dim parts As New List(Of RecipePart)
             Using cmd As New MySqlCommand(sql, conn, transaction)
                 cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, menuItemId))
@@ -426,9 +453,11 @@ Namespace Data
                     cmd.Parameters.Add(Param(parameterName, MySqlDbType.Int32, ordered(index)))
                 Next
                 cmd.CommandText =
-                    "SELECT inventory_item_id, item_name, quantity, unit, unit_cost FROM inventory_items " &
-                    "WHERE inventory_item_id IN (" & String.Join(", ", names) & ") " &
-                    "ORDER BY inventory_item_id FOR UPDATE"
+                    "SELECT ii.inventory_item_id, ii.item_name, ii.quantity, u.unit_code AS unit, ii.unit_cost " &
+                    "FROM inventory_items ii " &
+                    "INNER JOIN units u ON u.unit_id = ii.unit_id " &
+                    "WHERE ii.inventory_item_id IN (" & String.Join(", ", names) & ") " &
+                    "ORDER BY ii.inventory_item_id FOR UPDATE OF ii"
                 Using reader As MySqlDataReader = cmd.ExecuteReader()
                     While reader.Read()
                         Dim row As New StockRow With {
@@ -461,13 +490,12 @@ Namespace Data
             End Using
         End Sub
 
-        Private Function InsertSale(conn As MySqlConnection, transaction As MySqlTransaction, userId As Integer, total As Decimal, cogs As Decimal) As Integer
+        Private Function InsertSale(conn As MySqlConnection, transaction As MySqlTransaction, userId As Integer, taxRate As Decimal) As Integer
             Const sql As String =
-                "INSERT INTO sales (total_amount, cogs_amount, user_id) VALUES (@total, @cogs, @userId)"
+                "INSERT INTO sales (user_id, tax_rate) VALUES (@userId, @taxRate)"
             Using cmd As New MySqlCommand(sql, conn, transaction)
-                cmd.Parameters.Add(DecimalParam("@total", total, 2))
-                cmd.Parameters.Add(DecimalParam("@cogs", cogs, 2))
                 cmd.Parameters.Add(Param("@userId", MySqlDbType.Int32, userId))
+                cmd.Parameters.Add(DecimalParam("@taxRate", taxRate, 2))
                 cmd.ExecuteNonQuery()
                 Return CInt(cmd.LastInsertedId)
             End Using
@@ -475,15 +503,14 @@ Namespace Data
 
         Private Sub InsertSaleItem(conn As MySqlConnection, transaction As MySqlTransaction, saleId As Integer, line As PreparedLine)
             Const sql As String =
-                "INSERT INTO sale_items (sale_id, menu_item_id, menu_item_name, quantity, unit_price, subtotal, cogs_amount) " &
-                "VALUES (@saleId, @menuId, @name, @quantity, @price, @subtotal, @cogs)"
+                "INSERT INTO sale_items (sale_id, menu_item_id, menu_item_name, quantity, unit_price, cogs_amount) " &
+                "VALUES (@saleId, @menuId, @name, @quantity, @price, @cogs)"
             Using cmd As New MySqlCommand(sql, conn, transaction)
                 cmd.Parameters.Add(Param("@saleId", MySqlDbType.Int32, saleId))
                 cmd.Parameters.Add(Param("@menuId", MySqlDbType.Int32, line.MenuItemId))
                 cmd.Parameters.Add(Param("@name", MySqlDbType.VarChar, line.Name))
                 cmd.Parameters.Add(Param("@quantity", MySqlDbType.Int32, line.Quantity))
                 cmd.Parameters.Add(DecimalParam("@price", line.UnitPrice, 2))
-                cmd.Parameters.Add(DecimalParam("@subtotal", line.Subtotal, 2))
                 cmd.Parameters.Add(DecimalParam("@cogs", line.CogsAmount, 2))
                 cmd.ExecuteNonQuery()
             End Using
@@ -567,7 +594,11 @@ Namespace Data
             If sqlError.Number = 3819 OrElse sqlError.Number = 1690 Then
                 Return New InvalidOperationException("This sale would reduce inventory below zero.")
             End If
-            If sqlError.Number = 1054 Then Return New InvalidOperationException(SnapshotRequiredMessage)
+            If sqlError.Number = 1054 OrElse sqlError.Number = 1146 Then
+                If Not IsSchemaCurrent() Then Return New InvalidOperationException(SnapshotRequiredMessage)
+                ' The migrations are applied, so this is a bug: show the real database message.
+                Return New InvalidOperationException("Database error while saving the sale: " & sqlError.Message)
+            End If
             Return ex
         End Function
 

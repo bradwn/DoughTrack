@@ -54,6 +54,9 @@ Public Class frmSaleDetails
             .Padding = New Padding(0, 6, 0, 0)
         }
         buttons.Controls.Add(closeButton)
+        Dim printButton As Button = UiTheme.MakeButton("Print Receipt")
+        buttons.Controls.Add(printButton)
+        AddHandler printButton.Click, Sub() ReceiptPrinter.ShowPreview(Me, _saleId)
 
         _grid = New DataGridView With {.Dock = DockStyle.Fill}
         UiTheme.StyleGrid(_grid)
@@ -120,8 +123,9 @@ Public Class frmSaleDetails
 
         _summary.Text =
             "Transaction ID  " & sale.SaleId.ToString() & vbCrLf &
+            "Receipt No.  " & ReceiptPrinter.ReceiptNumber(sale.SaleId) & vbCrLf &
             "Date and Time  " & sale.SaleDateTime.ToString("MMM d, yyyy h:mm tt")
-        _totalLabel.Text = "Total amount  " & UiTheme.FormatMoney(sale.TotalAmount)
+        ShowTotals(sale)
 
         For Each line As SaleItem In sale.Lines
             _grid.Rows.Add(LineName(line), line.Quantity, line.UnitPrice, line.Subtotal)
@@ -132,6 +136,21 @@ Public Class frmSaleDetails
         Else
             _message.Text = sale.Lines.Count.ToString() & If(sale.Lines.Count = 1, " item", " items") &
                 ". Prices are the ones saved on this sale."
+        End If
+    End Sub
+
+    ''' <summary>Subtotal, tax and total. Old sales (tax rate 0) show the total only.</summary>
+    Private Sub ShowTotals(sale As Sale)
+        _totalLabel.Font = New Font("Segoe UI", 12.0!, FontStyle.Bold)
+        If sale.TaxRate > 0D Then
+            _totalLabel.Height = 86
+            _totalLabel.Text =
+                "Subtotal  " & UiTheme.FormatMoney(sale.Subtotal) & vbCrLf &
+                "Tax (" & sale.TaxRate.ToString("0.##") & "%)  " & UiTheme.FormatMoney(sale.TaxAmount) & vbCrLf &
+                "Total amount  " & UiTheme.FormatMoney(sale.TotalAmount)
+        Else
+            _totalLabel.Height = 36
+            _totalLabel.Text = "Total amount  " & UiTheme.FormatMoney(sale.TotalAmount)
         End If
     End Sub
 

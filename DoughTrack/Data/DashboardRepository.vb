@@ -11,9 +11,10 @@ Namespace Data
 
         Public Function GetTodaysSales(day As Date) As (Total As Decimal, Count As Integer)
             Const sql As String =
-                "SELECT COALESCE(SUM(total_amount), 0) " &
-                "FROM sales " &
-                "WHERE sale_date_time >= @start AND sale_date_time < @end"
+                "SELECT COALESCE(SUM(si.quantity * si.unit_price), 0) " &
+                "FROM sale_items si " &
+                "INNER JOIN sales s ON s.sale_id = si.sale_id " &
+                "WHERE s.sale_date_time >= @start AND s.sale_date_time < @end"
 
             Const countSql As String =
                 "SELECT COUNT(*) " &
@@ -62,7 +63,7 @@ Namespace Data
             Const sql As String =
                 "SELECT mi.menu_item_name AS `Item`, " &
                 "SUM(si.quantity) AS `Quantity sold`, " &
-                "SUM(si.subtotal) AS `Revenue` " &
+                "SUM(si.quantity * si.unit_price) AS `Revenue` " &
                 "FROM sale_items si " &
                 "INNER JOIN menu_items mi ON mi.menu_item_id = si.menu_item_id " &
                 "GROUP BY mi.menu_item_id, mi.menu_item_name " &

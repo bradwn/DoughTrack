@@ -14,7 +14,16 @@ Namespace Helpers
 
         ''' <summary>Display code such as ING-001 or SUP-012. Not stored in the database.</summary>
         Public Function ItemCode(item As InventoryItem) As String
-            Dim prefix As String = If(item.Category = "Supplies", "SUP", "ING")
+            Dim prefix As String
+            Select Case If(item.Category, "").Trim().ToLowerInvariant()
+                Case "supplies"
+                    prefix = "SUP"
+                Case "ingredients", ""
+                    prefix = "ING"
+                Case Else
+                    Dim letters As String = New String(item.Category.Where(Function(c) Char.IsLetterOrDigit(c)).ToArray()).ToUpperInvariant()
+                    prefix = If(letters.Length >= 3, letters.Substring(0, 3), letters.PadRight(3, "X"c))
+            End Select
             Return prefix & "-" & item.InventoryItemId.ToString("000")
         End Function
 
