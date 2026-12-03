@@ -138,7 +138,9 @@ Public Class frmFirstRunSetup
             End If
         Catch ex As Exception
             Debug.WriteLine("FIRST-RUN SETUP ERROR: " & ex.ToString())
-            _message.Text = "Unable to create the account. Please check the database connection."
+            _message.Text = If(TypeOf ex Is InvalidOperationException,
+                               ex.Message,
+                               "Unable to create the account. Please check the database connection.")
         End Try
     End Sub
 

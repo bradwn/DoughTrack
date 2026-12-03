@@ -20,16 +20,17 @@ Namespace Data
                                fromDate As Date?, toDate As Date?) As List(Of Expense)
             Dim text As String = If(searchText, "").Trim()
             Const sql As String =
-                "SELECT expense_id, expense_date, category, amount, description " &
-                "FROM expenses " &
+                "SELECT e.expense_id, e.expense_date, ec.category_name AS category, e.amount, e.description " &
+                "FROM expenses e " &
+                "INNER JOIN expense_categories ec ON ec.expense_category_id = e.expense_category_id " &
                 "WHERE (@search = '' " &
-                "       OR category LIKE @pattern ESCAPE '\\' " &
-                "       OR IFNULL(description, '') LIKE @pattern ESCAPE '\\' " &
-                "       OR CAST(expense_id AS CHAR) = @search) " &
-                "AND (@category = '' OR category = @category) " &
-                "AND (@fromDate IS NULL OR expense_date >= @fromDate) " &
-                "AND (@toDate IS NULL OR expense_date <= @toDate) " &
-                "ORDER BY expense_date DESC, expense_id DESC"
+                "       OR ec.category_name LIKE @pattern ESCAPE '\\' " &
+                "       OR IFNULL(e.description, '') LIKE @pattern ESCAPE '\\' " &
+                "       OR CAST(e.expense_id AS CHAR) = @search) " &
+                "AND (@category = '' OR ec.category_name = @category) " &
+                "AND (@fromDate IS NULL OR e.expense_date >= @fromDate) " &
+                "AND (@toDate IS NULL OR e.expense_date <= @toDate) " &
+                "ORDER BY e.expense_date DESC, e.expense_id DESC"
 
             Dim results As New List(Of Expense)
             Using conn As MySqlConnection = CreateConnection()
@@ -52,7 +53,10 @@ Namespace Data
 
         ''' <summary>Distinct categories already used, for the filter and the add/edit drop-down.</summary>
         Public Function GetCategories() As List(Of String)
-            Const sql As String = "SELECT DISTINCT category FROM expenses ORDER BY category"
+            Const sql As String =
+                "SELECT ec.category_name FROM expense_categories ec " &
+                "WHERE EXISTS (SELECT 1 FROM expenses e WHERE e.expense_category_id = ec.expense_category_id) " &
+                "ORDER BY ec.category_name"
             Dim categories As New List(Of String)
             Using conn As MySqlConnection = CreateConnection()
                 conn.Open()
@@ -70,32 +74,42 @@ Namespace Data
         Public Function Add(expense As Expense) As Integer
             Validate(expense)
             Const sql As String =
-                "INSERT INTO expenses (expense_date, category, amount, description) " &
-                "VALUES (@date, @category, @amount, @description)"
-            Using conn As MySqlConnection = CreateConnection()
-                conn.Open()
-                Using cmd As New MySqlCommand(sql, conn)
-                    AddExpenseParameters(cmd, expense)
-                    cmd.ExecuteNonQuery()
-                    Return CInt(cmd.LastInsertedId)
-                End Using
-            End Using
+                "INSERT INTO expenses (expense_date, expense_category_id, amount, description) " &
+                "VALUES (@date, @categoryId, @amount, @description)"
+            Dim newId As Integer
+            Try
+                ExecuteInTransaction(
+                    Sub(conn, tx)
+                        Using cmd As New MySqlCommand(sql, conn, tx)
+                            AddExpenseParameters(cmd, expense, LookupRepository.ExpenseCategoryId(conn, tx, expense.Category))
+                            cmd.ExecuteNonQuery()
+                            newId = CInt(cmd.LastInsertedId)
+                        End Using
+                    End Sub)
+            Catch ex As MySqlException When IsSchemaError(ex)
+                Throw New InvalidOperationException(SchemaMigrationMessage, ex)
+            End Try
+            Return newId
         End Function
 
         Public Sub Update(expense As Expense)
             Validate(expense)
             Const sql As String =
-                "UPDATE expenses SET expense_date = @date, category = @category, " &
+                "UPDATE expenses SET expense_date = @date, expense_category_id = @categoryId, " &
                 "amount = @amount, description = @description " &
                 "WHERE expense_id = @id"
-            Using conn As MySqlConnection = CreateConnection()
-                conn.Open()
-                Using cmd As New MySqlCommand(sql, conn)
-                    AddExpenseParameters(cmd, expense)
-                    cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, expense.ExpenseId))
-                    cmd.ExecuteNonQuery()
-                End Using
-            End Using
+            Try
+                ExecuteInTransaction(
+                    Sub(conn, tx)
+                        Using cmd As New MySqlCommand(sql, conn, tx)
+                            AddExpenseParameters(cmd, expense, LookupRepository.ExpenseCategoryId(conn, tx, expense.Category))
+                            cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, expense.ExpenseId))
+                            cmd.ExecuteNonQuery()
+                        End Using
+                    End Sub)
+            Catch ex As MySqlException When IsSchemaError(ex)
+                Throw New InvalidOperationException(SchemaMigrationMessage, ex)
+            End Try
         End Sub
 
         ''' <summary>Deletes one expense. Safe because no other table references expenses.</summary>
@@ -134,10 +148,10 @@ Namespace Data
             End If
         End Sub
 
-        Private Sub AddExpenseParameters(cmd As MySqlCommand, expense As Expense)
+        Private Sub AddExpenseParameters(cmd As MySqlCommand, expense As Expense, categoryId As Integer)
             Dim description As String = If(expense.Description, "").Trim()
             cmd.Parameters.Add(Param("@date", MySqlDbType.Date, expense.ExpenseDate.Date))
-            cmd.Parameters.Add(Param("@category", MySqlDbType.VarChar, expense.Category.Trim()))
+            cmd.Parameters.Add(Param("@categoryId", MySqlDbType.Int32, categoryId))
             cmd.Parameters.Add(DecimalParam("@amount", UnitConverter.RoundMoney(expense.Amount), 2))
             cmd.Parameters.Add(Param("@description", MySqlDbType.VarChar,
                                      If(description = "", CObj(DBNull.Value), CObj(description))))

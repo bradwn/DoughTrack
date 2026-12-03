@@ -20,6 +20,23 @@ Public Class frmLogin
     ' Runs once, right after the login window appears.
     Private Sub frmLogin_Shown(sender As Object, e As EventArgs) Handles Me.Shown
         CheckFirstRun()
+        WarnIfDatabaseOutdated()
+    End Sub
+
+    ''' <summary>
+    ''' Login still works on a database that has not been migrated yet (see UserRepository),
+    ''' but the other screens need migration 005. Tell the person now instead of failing later.
+    ''' </summary>
+    Private Sub WarnIfDatabaseOutdated()
+        Try
+            If DatabaseHelper.IsSchemaCurrent() Then Return
+            lblMessage.ForeColor = Color.DarkOrange
+            lblMessage.Text = "Database update needed: run migrations 005, 006, 007."
+            Debug.WriteLine("SCHEMA WARNING: " & DatabaseHelper.SchemaMigrationMessage)
+        Catch ex As Exception
+            ' No connection: CheckFirstRun / login already report that.
+            Debug.WriteLine("SCHEMA CHECK ERROR: " & ex.ToString())
+        End Try
     End Sub
 
     ''' <summary>
@@ -94,7 +111,9 @@ Public Class frmLogin
 
         Catch ex As Exception
             ' Friendly message for the user...
-            lblMessage.Text = "Unable to log in. Please check the database connection."
+            lblMessage.Text = If(DatabaseHelper.IsSchemaError(ex),
+                                 "Database update needed: run migrations 005, 006, 007.",
+                                 "Unable to log in. Please check the database connection.")
             ' ...technical details for you, shown in Visual Studio's Output window.
             Debug.WriteLine("LOGIN ERROR: " & ex.ToString())
         End Try

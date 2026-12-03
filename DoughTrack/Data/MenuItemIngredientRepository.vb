@@ -12,9 +12,11 @@ Namespace Data
         Public Function GetLines(menuItemId As Integer) As List(Of RecipeLine)
             Const sql As String =
                 "SELECT mii.menu_item_ingredient_id, mii.menu_item_id, mii.inventory_item_id, " &
-                "ii.item_name, ii.category, mii.quantity_required, mii.unit " &
+                "ii.item_name, ic.category_name AS category, mii.quantity_required, ru.unit_code AS unit " &
                 "FROM menu_item_ingredients mii " &
                 "INNER JOIN inventory_items ii ON ii.inventory_item_id = mii.inventory_item_id " &
+                "INNER JOIN inventory_categories ic ON ic.inventory_category_id = ii.inventory_category_id " &
+                "INNER JOIN units ru ON ru.unit_id = mii.unit_id " &
                 "WHERE mii.menu_item_id = @id " &
                 "ORDER BY ii.item_name"
             Dim lines As New List(Of RecipeLine)
@@ -124,13 +126,13 @@ Namespace Data
             Dim rounded As Decimal = NormalizeQuantity(quantity)
             Dim unit As String = ResolveUnit(conn, tx, inventoryItemId, requestedUnit)
             Const sql As String =
-                "INSERT INTO menu_item_ingredients (menu_item_id, inventory_item_id, quantity_required, unit) " &
-                "VALUES (@menuId, @itemId, @qty, @unit)"
+                "INSERT INTO menu_item_ingredients (menu_item_id, inventory_item_id, quantity_required, unit_id) " &
+                "VALUES (@menuId, @itemId, @qty, @unitId)"
             Using cmd As New MySqlCommand(sql, conn, tx)
                 cmd.Parameters.Add(Param("@menuId", MySqlDbType.Int32, menuItemId))
                 cmd.Parameters.Add(Param("@itemId", MySqlDbType.Int32, inventoryItemId))
                 cmd.Parameters.Add(DecimalParam("@qty", rounded, 3))
-                cmd.Parameters.Add(Param("@unit", MySqlDbType.VarChar, unit))
+                cmd.Parameters.Add(Param("@unitId", MySqlDbType.Int32, LookupRepository.UnitId(conn, tx, unit)))
                 cmd.ExecuteNonQuery()
                 Return CInt(cmd.LastInsertedId)
             End Using
@@ -141,11 +143,11 @@ Namespace Data
             Dim unit As String = ResolveUnit(conn, tx, line.InventoryItemId, line.Unit)
             line.Unit = unit
             Const sql As String =
-                "UPDATE menu_item_ingredients SET quantity_required = @qty, unit = @unit, inventory_item_id = @itemId " &
+                "UPDATE menu_item_ingredients SET quantity_required = @qty, unit_id = @unitId, inventory_item_id = @itemId " &
                 "WHERE menu_item_ingredient_id = @id AND menu_item_id = @menuId"
             Using cmd As New MySqlCommand(sql, conn, tx)
                 cmd.Parameters.Add(DecimalParam("@qty", line.QuantityRequired, 3))
-                cmd.Parameters.Add(Param("@unit", MySqlDbType.VarChar, unit))
+                cmd.Parameters.Add(Param("@unitId", MySqlDbType.Int32, LookupRepository.UnitId(conn, tx, unit)))
                 cmd.Parameters.Add(Param("@itemId", MySqlDbType.Int32, line.InventoryItemId))
                 cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, line.MenuItemIngredientId))
                 cmd.Parameters.Add(Param("@menuId", MySqlDbType.Int32, menuItemId))
@@ -191,7 +193,10 @@ Namespace Data
         End Function
 
         Private Function RequireInventoryUnit(conn As MySqlConnection, tx As MySqlTransaction, inventoryItemId As Integer) As String
-            Const sql As String = "SELECT unit FROM inventory_items WHERE inventory_item_id = @id"
+            Const sql As String =
+                "SELECT u.unit_code FROM inventory_items ii " &
+                "INNER JOIN units u ON u.unit_id = ii.unit_id " &
+                "WHERE ii.inventory_item_id = @id"
             Using cmd As New MySqlCommand(sql, conn, tx)
                 cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, inventoryItemId))
                 Dim value As Object = cmd.ExecuteScalar()
@@ -228,6 +233,7 @@ Namespace Data
 
         Private Function Friendly(ex As Exception) As Exception
             If TypeOf ex Is InvalidOperationException Then Return ex
+            If IsSchemaError(ex) Then Return New InvalidOperationException(SchemaMigrationMessage, ex)
             Dim sqlError = TryCast(ex, MySqlException)
             If sqlError IsNot Nothing AndAlso sqlError.Number = 1062 Then
                 Return New InvalidOperationException("That inventory item is already on this recipe.")

@@ -49,10 +49,11 @@ Public Class frmInventoryItemEdit
         Next
 
         _name = New TextBox With {.MaxLength = 100, .Dock = DockStyle.Fill}
-        _category = New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Left, .Width = 200}
-        _category.Items.AddRange(New Object() {"Ingredients", "Supplies"})
-        _unit = New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Left, .Width = 120}
-        _unit.Items.AddRange(New Object() {"kg", "g", "L", "ml", "pcs", "pack", "bottle", "box"})
+        ' Category and unit come from the database. Type a new one to add it.
+        _category = New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDown, .Dock = DockStyle.Left, .Width = 200, .MaxLength = 50}
+        _unit = New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDown, .Dock = DockStyle.Left, .Width = 120, .MaxLength = 10}
+        FillChoices(_category, AddressOf LookupRepository.GetInventoryCategories, New String() {"Ingredients", "Supplies"})
+        FillChoices(_unit, AddressOf LookupRepository.GetUnits, New String() {"kg", "g", "L", "ml", "pcs", "pack", "bottle", "box"})
         _quantity = MakeNumber(3, 999999999.999D)
         _reorder = MakeNumber(3, 999999999.999D)
         _cost = MakeNumber(4, 99999999.9999D)
@@ -114,18 +115,10 @@ Public Class frmInventoryItemEdit
 
     Private Sub LoadFields()
         _name.Text = If(_item.ItemName, "")
-        _category.SelectedItem = If(_item.Category = "Supplies", "Supplies", "Ingredients")
+        _category.Text = If(String.IsNullOrWhiteSpace(_item.Category), "Ingredients", _item.Category.Trim())
 
-        ' An old row may use a unit that is not in the list. Keep it so nothing is lost.
         Dim unitText As String = If(_item.Unit, "").Trim()
-        If unitText <> "" AndAlso Not _unit.Items.Contains(unitText) Then
-            _unit.Items.Add(unitText)
-        End If
-        If unitText <> "" Then
-            _unit.SelectedItem = unitText
-        Else
-            _unit.SelectedItem = "pcs"
-        End If
+        _unit.Text = If(unitText <> "", unitText, "pcs")
 
         SetValue(_quantity, _item.Quantity)
         SetValue(_reorder, _item.ReorderPoint)
@@ -142,20 +135,20 @@ Public Class frmInventoryItemEdit
                 Debug.WriteLine("INVENTORY EDIT ERROR: " & ex.ToString())
             End Try
         Else
-            _hint.Text = "Pick the unit you count this item in (for example g for coffee beans)."
+            _hint.Text = "Pick or type the unit you count this item in (for example g for coffee beans)."
         End If
     End Sub
 
     Private Sub SaveItem(sender As Object, e As EventArgs)
         _message.Text = ""
-        If _category.SelectedItem Is Nothing OrElse _unit.SelectedItem Is Nothing OrElse _status.SelectedItem Is Nothing Then
-            _message.Text = "Choose a category, a unit, and a status."
+        If _category.Text.Trim() = "" OrElse _unit.Text.Trim() = "" OrElse _status.SelectedItem Is Nothing Then
+            _message.Text = "Choose or type a category and a unit, and choose a status."
             Return
         End If
 
         _item.ItemName = _name.Text.Trim()
-        _item.Category = CStr(_category.SelectedItem)
-        _item.Unit = CStr(_unit.SelectedItem)
+        _item.Category = _category.Text.Trim()
+        _item.Unit = _unit.Text.Trim()
         _item.Quantity = _quantity.Value
         _item.ReorderPoint = _reorder.Value
         _item.UnitCost = _cost.Value
@@ -176,6 +169,20 @@ Public Class frmInventoryItemEdit
             Debug.WriteLine("INVENTORY SAVE ERROR: " & ex.ToString())
             _message.Text = "Unable to save this item. Please check the database connection."
         End Try
+    End Sub
+
+    ''' <summary>Fills a drop-down from the database; falls back to a built-in list if the database cannot be read.</summary>
+    Private Shared Sub FillChoices(box As ComboBox, source As Func(Of List(Of String)), fallback As String())
+        Dim values As IEnumerable(Of String)
+        Try
+            values = source()
+        Catch ex As Exception
+            Debug.WriteLine("CHOICE LIST ERROR: " & ex.ToString())
+            values = fallback
+        End Try
+        For Each value As String In values
+            box.Items.Add(value)
+        Next
     End Sub
 
     Private Shared Function MakeNumber(decimals As Integer, maximum As Decimal) As NumericUpDown

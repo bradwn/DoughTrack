@@ -26,6 +26,10 @@ Public Class SalesView
     Private _offers As New Dictionary(Of Integer, MenuOffer)
     Private _loadingFilters As Boolean
     Private _saving As Boolean
+    Private _taxRate As Decimal
+    Private _taxLoaded As Boolean
+    Private ReadOnly _totalFontPlain As New Font("Segoe UI", 16.0!, FontStyle.Bold)
+    Private ReadOnly _totalFontTax As New Font("Segoe UI", 12.0!, FontStyle.Bold)
 
     Public Sub New()
         Dock = DockStyle.Fill
@@ -446,15 +450,20 @@ Public Class SalesView
 
         _saving = True
         _completeButton.Enabled = False
+        Dim savedSaleId As Integer = 0
         Try
             Dim result As CompletedSale = SaleRepository.CompleteSale(Session.CurrentUser.UserId, _order)
+            savedSaleId = result.SaleId
             _order.Clear()
+            _taxLoaded = False
             BindOrder()
             LoadCategories()
             ReloadMenu()
             _orderMessage.ForeColor = UiTheme.Success
             _orderMessage.Text = "Sale " & result.SaleId.ToString() & " saved. Total " &
-                UiTheme.FormatMoney(result.TotalAmount) & ". COGS " & UiTheme.FormatMoney(result.CogsAmount) & "."
+                UiTheme.FormatMoney(result.TotalAmount) &
+                If(result.TaxAmount > 0D, " (includes " & UiTheme.FormatMoney(result.TaxAmount) & " tax)", "") &
+                ". COGS " & UiTheme.FormatMoney(result.CogsAmount) & "."
         Catch ex As Exception
             _orderMessage.ForeColor = UiTheme.Danger
             _orderMessage.Text = ex.Message
@@ -463,6 +472,24 @@ Public Class SalesView
             _saving = False
             _completeButton.Enabled = True
         End Try
+
+        If savedSaleId > 0 Then
+            Dim answer As DialogResult = MessageBox.Show(FindForm(),
+                "Sale saved. Print the receipt (" & ReceiptPrinter.ReceiptNumber(savedSaleId) & ")?",
+                "Receipt", MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+            If answer = DialogResult.Yes Then ReceiptPrinter.ShowPreview(FindForm(), savedSaleId)
+        End If
+    End Sub
+
+    ''' <summary>The tax rate is read once, then again after each sale (it only changes in Settings).</summary>
+    Private Sub LoadTaxRate()
+        Try
+            _taxRate = SettingsRepository.GetTaxRate()
+        Catch ex As Exception
+            Debug.WriteLine("TAX RATE READ ERROR: " & ex.ToString())
+            _taxRate = 0D
+        End Try
+        _taxLoaded = True
     End Sub
 
     Private Sub BindOrder()
@@ -483,7 +510,20 @@ Public Class SalesView
         ElseIf _orderGrid.Rows.Count > 0 Then
             _orderGrid.Rows(0).Selected = True
         End If
-        _totalLabel.Text = "Total  " & UiTheme.FormatMoney(total)
+        If Not _taxLoaded Then LoadTaxRate()
+        If _taxRate > 0D Then
+            Dim tax As Decimal = TaxCalculator.TaxFor(total, _taxRate)
+            _totalLabel.Font = _totalFontTax
+            _totalLabel.Height = 78
+            _totalLabel.Text =
+                "Subtotal  " & UiTheme.FormatMoney(total) & vbCrLf &
+                "Tax (" & _taxRate.ToString("0.##") & "%)  " & UiTheme.FormatMoney(tax) & vbCrLf &
+                "Total  " & UiTheme.FormatMoney(total + tax)
+        Else
+            _totalLabel.Font = _totalFontPlain
+            _totalLabel.Height = 40
+            _totalLabel.Text = "Total  " & UiTheme.FormatMoney(total)
+        End If
         OrderSelectionChanged(Nothing, EventArgs.Empty)
     End Sub
 

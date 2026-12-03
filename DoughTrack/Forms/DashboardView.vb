@@ -27,7 +27,7 @@ Public Class DashboardView
             .Visible = False
         }
 
-        _salesCard = New MetricCard("Today's Sales", "Completed sales today")
+        _salesCard = New MetricCard("Today's Sales", "Completed sales today, before tax")
         _profitCard = New MetricCard("Est. Gross Profit", "Revenue minus cost of goods sold")
         _expenseCard = New MetricCard("Today's Expense", "Expenses dated today")
 

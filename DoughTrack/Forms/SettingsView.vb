@@ -104,6 +104,20 @@ Public Class SettingsView
                 End Using
             End Sub
 
+        If Session.IsLoggedIn AndAlso
+           Not String.Equals(Session.CurrentUser.Role, "Cashier", StringComparison.OrdinalIgnoreCase) Then
+            Dim receiptButton As Button = UiTheme.MakeButton("Receipt and Tax Settings")
+            receiptButton.Location = New Point(24 + cashierButton.PreferredSize.Width + 12, 470)
+            receiptButton.Anchor = AnchorStyles.Top Or AnchorStyles.Left
+            Controls.Add(receiptButton)
+            AddHandler receiptButton.Click,
+                Sub()
+                    Using dialog As New frmReceiptSettings()
+                        dialog.ShowDialog(FindForm())
+                    End Using
+                End Sub
+        End If
+
         card.Controls.Add(layout)
         Controls.Add(card)
 

@@ -12,11 +12,13 @@ Namespace Data
         Public Function Search(nameSearch As String, category As String) As List(Of MenuItem)
             Dim pattern As String = "%" & EscapeLike(If(nameSearch, "").Trim()) & "%"
             Const sql As String =
-                "SELECT menu_item_id, menu_item_name, category, selling_price, image_path, status " &
-                "FROM menu_items " &
+                "SELECT mi.menu_item_id, mi.menu_item_name, mc.category_name AS category, " &
+                "mi.selling_price, mi.image_path, (SELECT st.status_name FROM statuses st WHERE st.status_id = mi.status_id) AS status " &
+                "FROM menu_items mi " &
+                "INNER JOIN menu_categories mc ON mc.menu_category_id = mi.menu_category_id " &
                 "WHERE (menu_item_name LIKE @search ESCAPE '\\' OR CAST(menu_item_id AS CHAR) LIKE @search ESCAPE '\\') " &
-                "AND (@category = '' OR category = @category) " &
-                "ORDER BY menu_item_name"
+                "AND (@category = '' OR mc.category_name = @category) " &
+                "ORDER BY mi.menu_item_name"
 
             Dim items As New List(Of MenuItem)
             Using conn As MySqlConnection = CreateConnection()
@@ -35,7 +37,10 @@ Namespace Data
         End Function
 
         Public Function GetCategories() As List(Of String)
-            Const sql As String = "SELECT DISTINCT category FROM menu_items ORDER BY category"
+            Const sql As String =
+                "SELECT mc.category_name FROM menu_categories mc " &
+                "WHERE EXISTS (SELECT 1 FROM menu_items mi WHERE mi.menu_category_id = mc.menu_category_id) " &
+                "ORDER BY mc.category_name"
             Dim categories As New List(Of String)
             Using conn As MySqlConnection = CreateConnection()
                 conn.Open()
@@ -52,8 +57,11 @@ Namespace Data
 
         Public Function GetById(menuItemId As Integer) As MenuItem
             Const sql As String =
-                "SELECT menu_item_id, menu_item_name, category, selling_price, image_path, status " &
-                "FROM menu_items WHERE menu_item_id = @id"
+                "SELECT mi.menu_item_id, mi.menu_item_name, mc.category_name AS category, " &
+                "mi.selling_price, mi.image_path, (SELECT st.status_name FROM statuses st WHERE st.status_id = mi.status_id) AS status " &
+                "FROM menu_items mi " &
+                "INNER JOIN menu_categories mc ON mc.menu_category_id = mi.menu_category_id " &
+                "WHERE mi.menu_item_id = @id"
             Using conn As MySqlConnection = CreateConnection()
                 conn.Open()
                 Using cmd As New MySqlCommand(sql, conn)
@@ -69,7 +77,7 @@ Namespace Data
         ''' <summary>Inactive items stay in the menu list and in old sales, but they cannot be sold.</summary>
         Public Function CanBeSold(menuItemId As Integer) As Boolean
             Const sql As String =
-                "SELECT COUNT(*) FROM menu_items WHERE menu_item_id = @id AND status = 'Active'"
+                "SELECT COUNT(*) FROM menu_items WHERE menu_item_id = @id AND status_id = " & ActiveStatusSql
             Return ExecuteScalarInt(sql, Param("@id", MySqlDbType.Int32, menuItemId)) = 1
         End Function
 
@@ -86,7 +94,7 @@ Namespace Data
 
         Public Sub SetStatus(menuItemId As Integer, status As String)
             status = NormalizeStatus(status)
-            Const sql As String = "UPDATE menu_items SET status = @status WHERE menu_item_id = @id"
+            Const sql As String = "UPDATE menu_items SET status_id = (SELECT status_id FROM statuses WHERE status_name = @status) WHERE menu_item_id = @id"
             Try
                 ExecuteInTransaction(
                     Sub(conn, tx)
@@ -129,10 +137,10 @@ Namespace Data
 
         Private Function InsertItem(conn As MySqlConnection, tx As MySqlTransaction, item As MenuItem) As Integer
             Const sql As String =
-                "INSERT INTO menu_items (menu_item_name, category, selling_price, image_path, status) " &
-                "VALUES (@name, @category, @price, @image, @status)"
+                "INSERT INTO menu_items (menu_item_name, menu_category_id, selling_price, image_path, status_id) " &
+                "VALUES (@name, @categoryId, @price, @image, (SELECT status_id FROM statuses WHERE status_name = @status))"
             Using cmd As New MySqlCommand(sql, conn, tx)
-                AddItemParameters(cmd, item)
+                AddItemParameters(cmd, item, LookupRepository.MenuCategoryId(conn, tx, item.Category))
                 cmd.ExecuteNonQuery()
                 Return CInt(cmd.LastInsertedId)
             End Using
@@ -140,11 +148,11 @@ Namespace Data
 
         Private Sub UpdateItem(conn As MySqlConnection, tx As MySqlTransaction, item As MenuItem)
             Const sql As String =
-                "UPDATE menu_items SET menu_item_name = @name, category = @category, " &
-                "selling_price = @price, image_path = @image, status = @status " &
+                "UPDATE menu_items SET menu_item_name = @name, menu_category_id = @categoryId, " &
+                "selling_price = @price, image_path = @image, status_id = (SELECT status_id FROM statuses WHERE status_name = @status) " &
                 "WHERE menu_item_id = @id"
             Using cmd As New MySqlCommand(sql, conn, tx)
-                AddItemParameters(cmd, item)
+                AddItemParameters(cmd, item, LookupRepository.MenuCategoryId(conn, tx, item.Category))
                 cmd.Parameters.Add(Param("@id", MySqlDbType.Int32, item.MenuItemId))
                 If cmd.ExecuteNonQuery() <> 1 Then
                     Throw New InvalidOperationException("That menu item no longer exists.")
@@ -152,9 +160,9 @@ Namespace Data
             End Using
         End Sub
 
-        Private Sub AddItemParameters(cmd As MySqlCommand, item As MenuItem)
+        Private Sub AddItemParameters(cmd As MySqlCommand, item As MenuItem, categoryId As Integer)
             cmd.Parameters.Add(Param("@name", MySqlDbType.VarChar, item.MenuItemName))
-            cmd.Parameters.Add(Param("@category", MySqlDbType.VarChar, item.Category))
+            cmd.Parameters.Add(Param("@categoryId", MySqlDbType.Int32, categoryId))
             cmd.Parameters.Add(DecimalParam("@price", item.SellingPrice, 2))
             Dim imageValue As Object = DBNull.Value
             If Not String.IsNullOrWhiteSpace(item.ImagePath) Then imageValue = item.ImagePath
@@ -217,6 +225,7 @@ Namespace Data
 
         Private Function Friendly(ex As Exception) As Exception
             If TypeOf ex Is InvalidOperationException Then Return ex
+            If IsSchemaError(ex) Then Return New InvalidOperationException(SchemaMigrationMessage, ex)
             Dim sqlError = TryCast(ex, MySqlException)
             If sqlError IsNot Nothing AndAlso sqlError.Number = 1062 Then
                 Return New InvalidOperationException("That name is already used, or that ingredient is already on the recipe.")

@@ -34,8 +34,7 @@ Public Class StocksView
         }
         _search = New TextBox With {.Width = 220}
         _category = New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 150}
-        _category.Items.AddRange(New Object() {"All Categories", "Ingredients", "Supplies"})
-        _category.SelectedIndex = 0
+        LoadCategoryFilter()
         _status = New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 140}
         _status.Items.AddRange(New Object() {"All status", "Normal", "Low", "Out of Stock", "Inactive"})
         _status.SelectedIndex = 0
@@ -148,10 +147,31 @@ Public Class StocksView
         End If
     End Sub
 
+    ' Categories can be added from the Add/Edit Item form, so the filter is read from the database.
+    Private Sub LoadCategoryFilter()
+        Dim previous As String = If(_category.SelectedItem Is Nothing, "", CStr(_category.SelectedItem))
+        _category.Items.Clear()
+        _category.Items.Add("All Categories")
+        Try
+            For Each name As String In LookupRepository.GetInventoryCategories()
+                _category.Items.Add(name)
+            Next
+        Catch ex As Exception
+            Debug.WriteLine("CATEGORY FILTER ERROR: " & ex.ToString())
+            _category.Items.Add("Ingredients")
+            _category.Items.Add("Supplies")
+        End Try
+        Dim index As Integer = If(previous = "", 0, _category.Items.IndexOf(previous))
+        _category.SelectedIndex = If(index < 0, 0, index)
+    End Sub
+
     Private Sub AddItem(sender As Object, e As EventArgs)
         Dim created As New InventoryItem With {.Status = "Active", .Category = "Ingredients", .Unit = "pcs"}
         Using editor As New frmInventoryItemEdit(created)
-            If editor.ShowDialog(FindForm()) = DialogResult.OK Then ReloadGrid()
+            If editor.ShowDialog(FindForm()) = DialogResult.OK Then
+                LoadCategoryFilter()
+                ReloadGrid()
+            End If
         End Using
     End Sub
 
@@ -178,7 +198,10 @@ Public Class StocksView
                 .Status = item.Status
             }
             Using editor As New frmInventoryItemEdit(copy)
-                If editor.ShowDialog(FindForm()) = DialogResult.OK Then ReloadGrid()
+                If editor.ShowDialog(FindForm()) = DialogResult.OK Then
+                    LoadCategoryFilter()
+                    ReloadGrid()
+                End If
             End Using
         ElseIf action = "StatusAction" Then
             ToggleStatus(item)

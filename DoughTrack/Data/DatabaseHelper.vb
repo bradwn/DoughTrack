@@ -100,6 +100,41 @@ Namespace Data
                 Param("@columnName", MySqlDbType.VarChar, columnName)) = 1
         End Function
 
+        ''' <summary>Shown when the running database is older than this version of DoughTrack.</summary>
+        Public Const SchemaMigrationMessage As String =
+            "The database has not been updated for this version of DoughTrack. " &
+            "Close DoughTrack, then in MySQL Workbench run Database/Migrations/005_normalize_4nf.sql " &
+            "then 006_status_flag_tax_receipts.sql, then 007_statuses_table.sql against the database named in appsettings.json."
+
+        ''' <summary>True when the connected database already has this table.</summary>
+        Public Function TableExists(tableName As String) As Boolean
+            Const sql As String =
+                "SELECT COUNT(*) FROM information_schema.TABLES " &
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @tableName"
+            Return ExecuteScalarInt(sql, Param("@tableName", MySqlDbType.VarChar, tableName)) = 1
+        End Function
+
+        ''' <summary>
+        ''' True when migrations 005 (4NF) and 006 (status flag, tax, receipts) have been applied.
+        ''' </summary>
+        Public Function IsSchemaCurrent() As Boolean
+            Return TableExists("roles") AndAlso ColumnExists("users", "role_id") AndAlso
+                   TableExists("app_settings") AndAlso ColumnExists("sales", "tax_rate") AndAlso
+                   TableExists("statuses") AndAlso ColumnExists("menu_items", "status_id")
+        End Function
+
+        ''' <summary>
+        ''' SQL for the id of the "Active" row in the statuses table (statuses: 1 = Active, 0 = Inactive).
+        ''' Used in WHERE clauses so the word is never hard-coded as a number.
+        ''' </summary>
+        Public Const ActiveStatusSql As String = "(SELECT status_id FROM statuses WHERE status_name = 'Active')"
+
+        ''' <summary>True for "table doesn't exist" (1146) and "unknown column" (1054) errors.</summary>
+        Public Function IsSchemaError(ex As Exception) As Boolean
+            Dim sqlError = TryCast(ex, MySqlException)
+            Return sqlError IsNot Nothing AndAlso (sqlError.Number = 1146 OrElse sqlError.Number = 1054)
+        End Function
+
         ''' <summary>Decimal parameter with an explicit scale so MySQL does not truncate it.</summary>
         Public Function DecimalParam(name As String, value As Decimal, scale As Byte) As MySqlParameter
             Return New MySqlParameter(name, MySqlDbType.Decimal) With {

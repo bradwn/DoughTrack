@@ -71,3 +71,10 @@ existing stock-in records and inventory history are not destroyed.
 The ID columns are hidden in grids, while the IDs remain in the database and
 continue to be used internally. Search fields for menu items, inventory items,
 expenses, and sales history also match their record IDs.
+
+## Update notes (November 24, 2026): 4NF database, statuses table, tax and receipts
+
+Read `SETUP_INSTRUCTIONS.md` before running the new build against an existing database.
+In short: back up, then run `Database/Migrations/005_normalize_4nf.sql`, then
+`006_status_flag_tax_receipts.sql`, then `007_statuses_table.sql` in MySQL Workbench, rebuild, and set the
+receipt/tax details in Settings > Receipt and Tax Settings.

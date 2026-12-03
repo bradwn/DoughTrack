@@ -28,7 +28,6 @@ Namespace Data
                 Throw New InvalidOperationException("You must be logged in to save a stock-in.")
             End If
 
-            Dim total As Decimal = 0D
             For Each line As StockInDraftLine In lines
                 If line.StoredQuantity <= 0D Then
                     Throw New InvalidOperationException("Quantity for " & line.ItemName & " must be greater than zero.")
@@ -36,16 +35,14 @@ Namespace Data
                 If line.StoredUnitCost < 0D Then
                     Throw New InvalidOperationException("Unit cost for " & line.ItemName & " cannot be negative.")
                 End If
-                total += line.Subtotal
             Next
-            total = UnitConverter.RoundMoney(total)
 
             ' ---- One transaction for everything ----
             Dim stockInId As Integer = 0
             Try
                 ExecuteInTransaction(
                     Sub(conn As MySqlConnection, transaction As MySqlTransaction)
-                        stockInId = InsertHeader(conn, transaction, stockInDate, total, userId)
+                        stockInId = InsertHeader(conn, transaction, stockInDate, userId)
                         For Each line As StockInDraftLine In lines
                             AddToInventory(conn, transaction, line)
                             InsertLine(conn, transaction, stockInId, line)
@@ -55,6 +52,7 @@ Namespace Data
                 Throw
             Catch ex As Exception
                 Debug.WriteLine("STOCK-IN ERROR: " & ex.ToString())
+                If IsSchemaError(ex) Then Throw New InvalidOperationException(SchemaMigrationMessage, ex)
                 Throw New InvalidOperationException(
                     "Unable to save the stock-in. No changes were made. Please check the values and try again.")
             End Try
@@ -66,13 +64,13 @@ Namespace Data
             Const sql As String =
                 "SELECT h.stock_in_id AS `ID`, " &
                 "h.stock_in_date AS `Date`, " &
-                "h.total_cost AS `Total cost`, " &
+                "COALESCE(SUM(d.subtotal), 0) AS `Total cost`, " &
                 "u.full_name AS `Recorded by`, " &
                 "COUNT(d.stock_in_item_id) AS `Lines` " &
                 "FROM stock_ins h " &
                 "INNER JOIN users u ON u.user_id = h.user_id " &
                 "LEFT JOIN stock_in_items d ON d.stock_in_id = h.stock_in_id " &
-                "GROUP BY h.stock_in_id, h.stock_in_date, h.total_cost, u.full_name " &
+                "GROUP BY h.stock_in_id, h.stock_in_date, u.full_name " &
                 "ORDER BY h.stock_in_date DESC, h.stock_in_id DESC " &
                 "LIMIT @maxRows"
             Return FillTable(sql, Param("@maxRows", MySqlDbType.Int32, maxRows))
@@ -83,23 +81,23 @@ Namespace Data
             Const sql As String =
                 "SELECT ii.item_name AS `Item`, " &
                 "d.quantity AS `Quantity`, " &
-                "ii.unit AS `Unit`, " &
+                "u.unit_code AS `Unit`, " &
                 "d.unit_cost AS `Unit cost`, " &
                 "d.subtotal AS `Subtotal` " &
                 "FROM stock_in_items d " &
                 "INNER JOIN inventory_items ii ON ii.inventory_item_id = d.inventory_item_id " &
+                "INNER JOIN units u ON u.unit_id = ii.unit_id " &
                 "WHERE d.stock_in_id = @id " &
                 "ORDER BY d.stock_in_item_id"
             Return FillTable(sql, Param("@id", MySqlDbType.Int32, stockInId))
         End Function
 
         Private Function InsertHeader(conn As MySqlConnection, transaction As MySqlTransaction,
-                                      stockInDate As Date, total As Decimal, userId As Integer) As Integer
+                                      stockInDate As Date, userId As Integer) As Integer
             Const sql As String =
-                "INSERT INTO stock_ins (stock_in_date, total_cost, user_id) VALUES (@date, @total, @userId)"
+                "INSERT INTO stock_ins (stock_in_date, user_id) VALUES (@date, @userId)"
             Using cmd As New MySqlCommand(sql, conn, transaction)
                 cmd.Parameters.Add(Param("@date", MySqlDbType.Date, stockInDate.Date))
-                cmd.Parameters.Add(DecimalParam("@total", total, 2))
                 cmd.Parameters.Add(Param("@userId", MySqlDbType.Int32, userId))
                 cmd.ExecuteNonQuery()
                 Return CInt(cmd.LastInsertedId)
@@ -112,7 +110,7 @@ Namespace Data
         ''' </summary>
         Private Sub AddToInventory(conn As MySqlConnection, transaction As MySqlTransaction, line As StockInDraftLine)
             Const lockSql As String =
-                "SELECT quantity, unit_cost, status FROM inventory_items " &
+                "SELECT quantity, unit_cost, (SELECT st.status_name FROM statuses st WHERE st.status_id = inventory_items.status_id) AS status FROM inventory_items " &
                 "WHERE inventory_item_id = @id FOR UPDATE"
 
             Dim onHand As Decimal
